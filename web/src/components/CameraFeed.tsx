@@ -4,6 +4,7 @@ import { FaceLandmarker, FilesetResolver } from '@mediapipe/tasks-vision';
 import type { RGBFrame, ROIMode } from '../types/rppg';
 import { FACE } from '../utils/face';
 import { themeColor } from '../utils/theme';
+import { watchVideoFrames, type VideoFrameWatcher } from '../utils/videoFrames';
 import { FaceFigure } from './FaceFigure';
 
 export interface CameraProblem {
@@ -145,12 +146,11 @@ export const CameraFeed: React.FC<CameraFeedProps> = ({
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const offscreenCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
   const landmarkerRef = useRef<FaceLandmarker | null>(null);
   const animationFrameId = useRef<number | null>(null);
-  const lastVideoTime = useRef<number>(-1);
+  const frameWatcherRef = useRef<VideoFrameWatcher | null>(null);
 
   // Adaptive landmark stabilization and motion estimation
   const smoothedLandmarksRef = useRef<{ x: number; y: number }[] | null>(null);
@@ -420,20 +420,20 @@ export const CameraFeed: React.FC<CameraFeedProps> = ({
     isSecureContext,
   ]);
 
+  // The video element is there from the first render to the last, whichever camera feeds it
+  useEffect(() => {
+    if (!videoRef.current) return;
+    const watcher = watchVideoFrames(videoRef.current);
+    frameWatcherRef.current = watcher;
+    return () => watcher.stop();
+  }, []);
+
   // Main Render and RGB Extraction Loop
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) return;
-
-    if (!offscreenCanvasRef.current) {
-      offscreenCanvasRef.current = document.createElement('canvas');
-      offscreenCanvasRef.current.width = 640;
-      offscreenCanvasRef.current.height = 480;
-    }
-    const offCanvas = offscreenCanvasRef.current;
-    const offCtx = offCanvas.getContext('2d', { willReadFrequently: true });
 
     const processFrame = () => {
       const now = performance.now();
@@ -443,10 +443,6 @@ export const CameraFeed: React.FC<CameraFeedProps> = ({
         if (canvas.width !== 640 || canvas.height !== 480) {
           canvas.width = 640;
           canvas.height = 480;
-          if (offscreenCanvasRef.current) {
-            offscreenCanvasRef.current.width = 640;
-            offscreenCanvasRef.current.height = 480;
-          }
           setVideoAspect(4 / 3);
         }
 
@@ -520,10 +516,6 @@ export const CameraFeed: React.FC<CameraFeedProps> = ({
       if (vw > 0 && vh > 0 && (canvas.width !== vw || canvas.height !== vh)) {
         canvas.width = vw;
         canvas.height = vh;
-        if (offscreenCanvasRef.current) {
-          offscreenCanvasRef.current.width = vw;
-          offscreenCanvasRef.current.height = vh;
-        }
         const aspect = vw / vh;
         setVideoAspect((prev) => (Math.abs(prev - aspect) > 0.01 ? aspect : prev));
       }
@@ -544,15 +536,14 @@ export const CameraFeed: React.FC<CameraFeedProps> = ({
       }
       ctx.restore();
 
-      let detected = false;
+      // Set only when the tracker finds the face in this very picture
       let landmarks: { x: number; y: number }[] | null = null;
 
-      if (landmarkerRef.current && video.currentTime !== lastVideoTime.current) {
-        lastVideoTime.current = video.currentTime;
+      const isNewPicture = frameWatcherRef.current?.isNew(now) ?? false;
+      if (landmarkerRef.current && isNewPicture) {
         try {
           const results = landmarkerRef.current.detectForVideo(video, now);
           if (results.faceLandmarks && results.faceLandmarks.length > 0) {
-            detected = true;
             // Map normalized coordinates [0, 1] to canvas coordinates matching mirror state
             const rawLandmarks = results.faceLandmarks[0].map((pt) => ({
               x: cameraFacing === 'user' ? (1.0 - pt.x) * width : pt.x * width,
@@ -611,56 +602,31 @@ export const CameraFeed: React.FC<CameraFeedProps> = ({
 
       // The tracker only runs on new video frames, so hold the last face for a moment
       // rather than letting the outline and the wording flicker in between
-      if (detected) lastFaceAtRef.current = now;
+      if (landmarks) lastFaceAtRef.current = now;
       const faceHeld = now - lastFaceAtRef.current < FACE_HOLD_MS;
       if (faceDetectedRef.current !== faceHeld) {
         faceDetectedRef.current = faceHeld;
         setFaceDetected(faceHeld);
       }
-
-      // Extract ROIs
-      let foreheadPts: { x: number; y: number }[] = [];
-      let leftCheekPts: { x: number; y: number }[] = [];
-      let rightCheekPts: { x: number; y: number }[] = [];
-
-      if (landmarks && landmarks.length > 400) {
-        foreheadPts = getConvexHull(FOREHEAD_INDICES.map((idx) => landmarks![idx]));
-        leftCheekPts = getConvexHull(LEFT_CHEEK_INDICES.map((idx) => landmarks![idx]));
-        rightCheekPts = getConvexHull(RIGHT_CHEEK_INDICES.map((idx) => landmarks![idx]));
-      } else {
-        // Fallback default center-face ROI if face landmarker is still loading
-        const cx = width / 2;
-        const cy = height / 2;
-        foreheadPts = [
-          { x: cx - 45, y: cy - 70 },
-          { x: cx + 45, y: cy - 70 },
-          { x: cx + 40, y: cy - 40 },
-          { x: cx - 40, y: cy - 40 },
-        ];
-        leftCheekPts = [
-          { x: cx - 65, y: cy },
-          { x: cx - 25, y: cy },
-          { x: cx - 30, y: cy + 40 },
-          { x: cx - 65, y: cy + 40 },
-        ];
-        rightCheekPts = [
-          { x: cx + 25, y: cy },
-          { x: cx + 65, y: cy },
-          { x: cx + 65, y: cy + 40 },
-          { x: cx + 30, y: cy + 40 },
-        ];
+      if (!faceHeld) {
+        // Whoever comes back into view is found afresh, not compared with who left
+        smoothedLandmarksRef.current = null;
+        lastAnchorPointsRef.current = null;
+        lastSampledRGBRef.current = null;
       }
 
-      // Determine active sampling ROIs based on roiMode (default: 'cheeks')
+      // The patches of skin being read. With no face there are none, and nothing is measured.
+      const seen = faceHeld ? smoothedLandmarksRef.current : null;
       const activeROIs =
-        roiMode === 'forehead'
-          ? [foreheadPts]
-          : roiMode === 'all'
-          ? [foreheadPts, leftCheekPts, rightCheekPts]
-          : [leftCheekPts, rightCheekPts];
+        seen && seen.length > 400
+          ? [
+              ...(roiMode === 'cheeks' ? [] : [FOREHEAD_INDICES]),
+              ...(roiMode === 'forehead' ? [] : [LEFT_CHEEK_INDICES, RIGHT_CHEEK_INDICES]),
+            ].map((indices) => getConvexHull(indices.map((idx) => seen[idx])))
+          : [];
 
-      // Compute Spatial Mean RGB from active ROIs
-      if (offCtx) {
+      // Compute Spatial Mean RGB from active ROIs, once for each picture the face was found in
+      if (landmarks) {
         let totalR = 0;
         let totalG = 0;
         let totalB = 0;
@@ -745,41 +711,21 @@ export const CameraFeed: React.FC<CameraFeedProps> = ({
             timestamp: now,
             motionVelocity: currentMotionVelocityRef.current,
           });
-
-          // Eulerian Video Magnification (EVM) pulse highlight overlay
-          if (evmEnabled) {
-            evmPhaseRef.current += (currentBpm > 40 ? currentBpm : 70) * 0.003;
-            const evmPulse = Math.sin(evmPhaseRef.current);
-            ctx.save();
-            ctx.fillStyle = `rgba(214, 44, 44, ${Math.max(0, evmPulse * 0.35).toFixed(2)})`;
-            activeROIs.forEach((poly) => {
-              if (poly.length >= 3) {
-                ctx.beginPath();
-                ctx.moveTo(poly[0].x, poly[0].y);
-                for (let i = 1; i < poly.length; i++) ctx.lineTo(poly[i].x, poly[i].y);
-                ctx.closePath();
-                ctx.fill();
-              }
-            });
-            ctx.restore();
-          }
         }
       }
 
       // Everything below is drawn over the picture after it has been sampled
       const scale = Math.max(1, width / 640);
-      const seen = landmarks ?? (faceHeld ? smoothedLandmarksRef.current : null);
 
-      if (showROIs) {
-        const drawnROIs =
-          seen && seen.length > 400
-            ? [
-                ...(roiMode === 'cheeks' ? [] : [FOREHEAD_INDICES]),
-                ...(roiMode === 'forehead' ? [] : [LEFT_CHEEK_INDICES, RIGHT_CHEEK_INDICES]),
-              ].map((indices) => getConvexHull(indices.map((idx) => seen[idx])))
-            : activeROIs;
-        drawnROIs.forEach((poly) => strokeOutline(ctx, polygon(poly), scale));
+      // Eulerian Video Magnification (EVM) pulse highlight overlay
+      if (evmEnabled && activeROIs.length > 0) {
+        evmPhaseRef.current += (currentBpm > 40 ? currentBpm : 70) * 0.003;
+        const evmPulse = Math.sin(evmPhaseRef.current);
+        ctx.fillStyle = `rgba(214, 44, 44, ${Math.max(0, evmPulse * 0.35).toFixed(2)})`;
+        activeROIs.forEach((poly) => ctx.fill(polygon(poly)));
       }
+
+      if (showROIs) activeROIs.forEach((poly) => strokeOutline(ctx, polygon(poly), scale));
 
       if (showMesh && seen && seen.length > 400) {
         strokeOutline(ctx, polygon(JAWLINE_INDICES.map((idx) => seen[idx])), scale, [2, 9]);

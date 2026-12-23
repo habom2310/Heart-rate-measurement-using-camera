@@ -8,11 +8,13 @@ import type {
 } from '../types/rppg';
 import { extractPulse } from './algorithms';
 import {
+  bridgeGaps,
   ButterworthBandpass3rdOrder,
   calculateHRVMetrics,
   computePSD,
   detrendSignal,
   estimateHeartRateAndSNR,
+  LONGEST_GAP_MS,
 } from './dsp';
 
 let currentAlgorithm: RPPGAlgorithmType = 'POS';
@@ -83,14 +85,21 @@ function analyzeMotionAndLighting(frames: RGBFrame[]): {
   return { motionDetected, lightShiftDetected };
 }
 
+function startOver(): void {
+  ringBuffer = [];
+  lastStableBpm = 0;
+  stableConfidenceCount = 0;
+}
+
 function processBuffer(): void {
   const count = ringBuffer.length;
-  const fps = estimateFs(ringBuffer);
+  const frames = bridgeGaps(ringBuffer);
+  const fps = estimateFs(frames);
   filter.updateFs(fps);
 
   if (count < 30) {
     // Insufficient frames to yield reliable spectrum
-    const partialRaw = extractPulse(currentAlgorithm, ringBuffer, fps);
+    const partialRaw = extractPulse(currentAlgorithm, frames, fps);
     const result: HeartRateResult = {
       bpm: 0,
       snr: -30.0,
@@ -113,7 +122,7 @@ function processBuffer(): void {
   }
 
   // 1. Extract pulse using selected algorithm with sub-window overlap-add (POS/CHROM)
-  const rawPulse = extractPulse(currentAlgorithm, ringBuffer, fps);
+  const rawPulse = extractPulse(currentAlgorithm, frames, fps);
 
   // 2. Detrend signal to remove residual DC drift
   const detrended = detrendSignal(rawPulse);
@@ -213,6 +222,8 @@ self.onmessage = (event: MessageEvent<WorkerMessageToWorker>) => {
   const msg = event.data;
   switch (msg.type) {
     case 'FRAME': {
+      const previous = ringBuffer[ringBuffer.length - 1];
+      if (previous && msg.data.timestamp - previous.timestamp > LONGEST_GAP_MS) startOver();
       ringBuffer.push(msg.data);
       if (ringBuffer.length > bufferCapacity) {
         ringBuffer.shift();
@@ -243,9 +254,7 @@ self.onmessage = (event: MessageEvent<WorkerMessageToWorker>) => {
       break;
     }
     case 'RESET': {
-      ringBuffer = [];
-      lastStableBpm = 0;
-      stableConfidenceCount = 0;
+      startOver();
       processBuffer();
       break;
     }

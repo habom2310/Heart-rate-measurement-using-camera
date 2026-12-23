@@ -21,6 +21,7 @@ import type {
 } from './types/rppg';
 import { downloadCSV, downloadJSON } from './utils/export';
 import { SKIN_LABEL } from './utils/labels';
+import { LONGEST_GAP_MS } from './workers/dsp';
 
 export const App: React.FC = () => {
   // DSP & Visualization state
@@ -126,15 +127,24 @@ export const App: React.FC = () => {
     setBufferFill(0);
   };
 
-  // A new source starts with an empty window, so demo frames never leak into a real reading.
-  // Samples already recorded for export stay.
-  useEffect(() => {
-    if (!running) return;
+  // Empties the window and takes the number down. Samples already recorded for export stay.
+  const clearReading = useCallback(() => {
     workerRef.current?.postMessage({ type: 'RESET' } as WorkerMessageToWorker);
     latestResultRef.current = null;
     setLatestResult(null);
     setBufferFill(0);
-  }, [running, isDemoMode]);
+  }, []);
+
+  // Runs out when no sample has come for a while, usually because the face has left the picture
+  const silenceTimerRef = useRef<number | undefined>(undefined);
+
+  // A new source starts with an empty window, so demo frames never leak into a real reading.
+  // Stopping keeps the last one on the page.
+  useEffect(() => {
+    if (!running) return;
+    clearReading();
+    return () => window.clearTimeout(silenceTimerRef.current);
+  }, [running, isDemoMode, clearReading]);
 
   const startCamera = () => {
     setIsDemoMode(false);
@@ -150,6 +160,10 @@ export const App: React.FC = () => {
           data: frame,
         } as WorkerMessageToWorker);
       }
+
+      // An old number must not stand there as if it were still being read
+      window.clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = window.setTimeout(clearReading, LONGEST_GAP_MS);
 
       const res = latestResultRef.current;
       const currentPulse =
@@ -178,7 +192,7 @@ export const App: React.FC = () => {
         setRecordCount(sessionRecordsRef.current.length);
       }
     },
-    []
+    [clearReading]
   );
 
   const handleExportCSV = () => {

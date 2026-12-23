@@ -21,7 +21,7 @@ function describe(result: HeartRateResult | null, full: boolean, camera: CameraS
   if (isDemoMode) return 'This is the demo. Its pulse is made up, at 72 beats a minute.';
   if (camera.tracker === 'loading') return 'Loading the face tracking.';
   if (camera.tracker === 'ready' && !camera.faceSeen) return 'Looking for your face. Line it up with the oval.';
-  if (camera.tracker === 'failed') return 'Face tracking didn’t load. Hold your face still inside the oval.';
+  if (camera.tracker === 'failed') return 'Face tracking didn’t load. Reload the page to try again.';
   if (!result || result.bpm <= 0) return 'Found you. Hold still.';
   if (result.motionDetected) return 'You moved, so this may be off. Hold still.';
   if (!full) return 'A first guess. It settles as more frames come in.';

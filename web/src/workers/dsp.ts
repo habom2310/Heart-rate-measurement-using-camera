@@ -4,6 +4,11 @@
  * parabolic sub-bin peak interpolation, SNR calculation, and HRV metrics.
  */
 
+import type { RGBFrame } from '../types/rppg';
+
+/** With no sample for this long, what came before is dropped and the reading starts over. */
+export const LONGEST_GAP_MS = 1000;
+
 export interface BiquadCoeffs {
   b0: number;
   b1: number;
@@ -165,6 +170,38 @@ export class ButterworthBandpass3rdOrder {
     backward.reverse();
     return backward;
   }
+}
+
+/**
+ * Draws a straight line across the moments the face was out of sight. Everything after this
+ * takes the samples to be evenly spaced, so a hole left as it is would push the rate off.
+ */
+export function bridgeGaps(frames: RGBFrame[]): RGBFrame[] {
+  if (frames.length < 5) return frames;
+
+  const steps = frames.slice(1).map((f, i) => f.timestamp - frames[i].timestamp);
+  const usual = steps.slice().sort((a, b) => a - b)[steps.length >> 1];
+  if (usual <= 0) return frames;
+
+  const out = [frames[0]];
+  for (let i = 1; i < frames.length; i++) {
+    const from = frames[i - 1];
+    const to = frames[i];
+    const ratio = steps[i - 1] / usual;
+    // Up to 1.8 is a picture that came late, not one that is missing
+    const parts = ratio > 1.8 ? Math.round(ratio) : 1;
+    for (let k = 1; k < parts; k++) {
+      const w = k / parts;
+      out.push({
+        r: from.r + (to.r - from.r) * w,
+        g: from.g + (to.g - from.g) * w,
+        b: from.b + (to.b - from.b) * w,
+        timestamp: from.timestamp + (to.timestamp - from.timestamp) * w,
+      });
+    }
+    out.push(to);
+  }
+  return out;
 }
 
 /**
