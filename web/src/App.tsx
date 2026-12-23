@@ -1,16 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  Info,
-  ShieldCheck,
-  Sliders,
-} from 'lucide-react';
+import { SlidersHorizontal } from 'lucide-react';
 import { BrandLogo } from './components/BrandLogo';
 import { CameraFeed } from './components/CameraFeed';
-import { DspSettingsDrawer } from './components/DspSettingsDrawer';
-import { ResetConfirmModal } from './components/ResetConfirmModal';
+import type { CameraHandle, CameraStatus } from './components/CameraFeed';
+import { Intro } from './components/Intro';
+import { Numbers } from './components/Numbers';
+import { Reading } from './components/Reading';
+import { ResetDialog } from './components/ResetDialog';
+import { SettingsDialog } from './components/SettingsDialog';
 import { SpectrumChart } from './components/SpectrumChart';
-import { Toolbar } from './components/Toolbar';
-import { VitalCards } from './components/VitalCards';
 import { WaveformChart } from './components/WaveformChart';
 import type {
   HeartRateResult,
@@ -22,6 +20,7 @@ import type {
   WorkerMessageToWorker,
 } from './types/rppg';
 import { downloadCSV, downloadJSON } from './utils/export';
+import { SKIN_LABEL } from './utils/labels';
 
 export const App: React.FC = () => {
   // DSP & Visualization state
@@ -33,6 +32,18 @@ export const App: React.FC = () => {
   const [showHUD, setShowHUD] = useState<boolean>(true);
   const [evmEnabled, setEvmEnabled] = useState<boolean>(false);
   const [isDemoMode, setIsDemoMode] = useState<boolean>(false);
+
+  // What the camera is doing, reported by CameraFeed
+  const cameraRef = useRef<CameraHandle | null>(null);
+  const [camera, setCamera] = useState<CameraStatus>({
+    live: false,
+    connecting: false,
+    faceSeen: false,
+    tracker: 'loading',
+    facing: 'user',
+    problem: null,
+  });
+  const running = camera.live || isDemoMode;
 
   // UI Modals & Drawers
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
@@ -115,13 +126,19 @@ export const App: React.FC = () => {
     setBufferFill(0);
   };
 
-  // Cycle ROI sampling region (Cheeks -> Forehead + Cheeks -> Forehead Only)
-  const handleCycleROIMode = () => {
-    setRoiMode((prev) => {
-      if (prev === 'cheeks') return 'all';
-      if (prev === 'all') return 'forehead';
-      return 'cheeks';
-    });
+  // A new source starts with an empty window, so demo frames never leak into a real reading.
+  // Samples already recorded for export stay.
+  useEffect(() => {
+    if (!running) return;
+    workerRef.current?.postMessage({ type: 'RESET' } as WorkerMessageToWorker);
+    latestResultRef.current = null;
+    setLatestResult(null);
+    setBufferFill(0);
+  }, [running, isDemoMode]);
+
+  const startCamera = () => {
+    setIsDemoMode(false);
+    cameraRef.current?.start();
   };
 
   // Frame received from CameraFeed
@@ -172,147 +189,178 @@ export const App: React.FC = () => {
     downloadJSON(sessionRecordsRef.current, latestResult);
   };
 
-  // Status computation
-  const getStatus = () => {
-    if (isDemoMode) {
-      return { text: 'DEMO SIMULATION', color: 'bg-amber-500/15 text-amber-300 border-amber-500/30' };
-    }
-    if (bufferFill >= 30) {
-      return { text: 'TELEMETRY LOCKED', color: 'bg-rose-500/15 text-rose-300 border-rose-500/30' };
-    }
-    if (bufferFill > 0) {
-      return { text: 'BUFFERING SIGNAL', color: 'bg-sky-500/15 text-sky-300 border-sky-500/30' };
-    }
-    return { text: 'STANDBY', color: 'bg-[#202229] text-zinc-400 border-[#2e323b]' };
-  };
+  const bpm = latestResult?.bpm || 0;
+  const hasReading = running || bpm > 0;
 
-  const status = getStatus();
+  // One beat of the blushing cheeks lasts as long as one of yours. Rounded, so it isn't restarted on every frame.
+  const beat = running && bpm > 0 ? `${(60 / (Math.round(bpm / 4) * 4)).toFixed(2)}s` : undefined;
+
+  const secondsShown = Math.round(bufferCapacity / Math.max(10, fps));
 
   return (
-    <div className="min-h-screen bg-[#111215] text-[#f4f4f6] flex flex-col font-sans selection:bg-rose-500/30 selection:text-white">
-      {/* Top Navigation Header */}
-      <header className="border-b border-[#262932] bg-[#18191e]/90 backdrop-blur-md sticky top-0 z-30 px-4 py-3">
-        <div className="max-w-7xl mx-auto flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <BrandLogo size={34} />
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-sm sm:text-base font-bold tracking-tight text-white font-mono">
-                  rPPG PulseSense
-                </h1>
-                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#202229] text-zinc-400 border border-[#2e323b] hidden sm:inline">
-                  v2.0 WebApp
-                </span>
-              </div>
-              <p className="text-[11px] text-zinc-400 hidden md:block">
-                Contactless rPPG Camera Heart-Rate &amp; HRV Telemetry
-              </p>
-            </div>
+    <div style={beat ? ({ '--beat': beat } as React.CSSProperties) : undefined}>
+      <div className="bg-drape text-linen">
+        <header className="mx-auto flex max-w-7xl items-center justify-between py-1.5 pr-2 pl-5 lg:px-8 lg:py-3">
+          <div className="flex items-center gap-2.5">
+            <BrandLogo size={30} />
+            <span className="text-lg font-semibold tracking-tight">PulseSense</span>
           </div>
+          <button type="button" className="btn lg:-mr-[18px]" onClick={() => setIsSettingsOpen(true)}>
+            <SlidersHorizontal className="size-[1.125rem]" aria-hidden="true" />
+            Settings
+          </button>
+        </header>
 
-          <div className="flex items-center gap-2 sm:gap-3">
-            {/* 100% On-Device Local Privacy Pill */}
-            <div className="hidden lg:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-950/40 border border-emerald-500/30 text-[11px] font-mono text-emerald-400">
-              <ShieldCheck className="w-3.5 h-3.5" />
-              <span>100% On-Device</span>
+        <main className="mx-auto grid max-w-7xl gap-6 pb-8 lg:grid-cols-[7fr_5fr] lg:items-center lg:gap-14 lg:px-8 lg:pt-2 lg:pb-10">
+          <CameraFeed
+            ref={cameraRef}
+            onFrame={handleFrame}
+            onStatus={setCamera}
+            showMesh={showMesh}
+            showROIs={showROIs}
+            roiMode={roiMode}
+            showHUD={showHUD}
+            evmEnabled={evmEnabled}
+            isDemoMode={isDemoMode}
+            currentBpm={latestResult?.bpm || 70}
+            motionCompensated={latestResult?.motionCompensated}
+            lightCompensated={latestResult?.lightCompensated}
+          />
+
+          <div className="px-5 lg:h-full lg:px-0">
+            {hasReading && !(camera.problem && !running) ? (
+              <Reading
+                result={latestResult}
+                bufferFill={bufferFill}
+                bufferCapacity={bufferCapacity}
+                camera={camera}
+                isDemoMode={isDemoMode}
+                onStart={startCamera}
+                onStop={() => cameraRef.current?.stop()}
+                onFlip={() => cameraRef.current?.flip()}
+                onDemo={() => setIsDemoMode(true)}
+                onStopDemo={() => setIsDemoMode(false)}
+              />
+            ) : (
+              <div className="lg:flex lg:h-full lg:items-center">
+                <Intro
+                  camera={camera}
+                  onStart={startCamera}
+                  onFlip={() => cameraRef.current?.flip()}
+                  onDemo={() => setIsDemoMode(true)}
+                />
+              </div>
+            )}
+          </div>
+        </main>
+      </div>
+
+      <WaveformChart
+        filteredPulse={latestResult?.filteredPulse || []}
+        bufferCapacity={bufferCapacity}
+        fps={fps}
+        running={running}
+      >
+        <h2 id="pulse-title" className="text-lg">
+          {running
+            ? `The last ${secondsShown} seconds of ${isDemoMode ? 'the demo' : 'your'} pulse`
+            : hasReading
+              ? 'Where the last reading stopped'
+              : 'Your pulse will be drawn here'}
+        </h2>
+        <p className="text-sm text-ink-soft">One dark line, one second</p>
+      </WaveformChart>
+
+      <div className="mx-auto grid max-w-7xl gap-x-14 gap-y-14 px-5 pt-12 pb-10 lg:grid-cols-[7fr_5fr] lg:px-8 lg:pt-16">
+        <div className="grid content-start gap-14">
+          <section aria-labelledby="rhythm-title">
+            <h2 id="rhythm-title" className="text-xl">
+              Where the number comes from
+            </h2>
+            <p className="mt-2 max-w-[60ch] text-ink-soft">
+              The color of your skin carries many rhythms at once: breathing, flicker, small movements. This shows how
+              strong each one is. The tallest peak is taken as your heart rate.
+            </p>
+            <div className="mt-6">
+              <SpectrumChart
+                frequencies={latestResult?.frequencies || []}
+                psd={latestResult?.psd || []}
+                peakBpm={bpm}
+              />
             </div>
+            <p className="mt-6">
+              Reading your {SKIN_LABEL[roiMode]} with the {algorithm === 'Green' ? 'green-only' : algorithm} method,{' '}
+              {bufferCapacity} frames at a time.{' '}
+              <button type="button" className="link" onClick={() => setIsSettingsOpen(true)}>
+                Change
+              </button>
+            </p>
+          </section>
 
-            {/* Live System Status Pill */}
-            <div
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs font-mono font-medium ${status.color}`}
-            >
-              <span className="w-2 h-2 rounded-full bg-current animate-pulse" />
-              <span>{status.text}</span>
-            </div>
+          <section aria-labelledby="tips-title">
+            <h2 id="tips-title" className="text-xl">
+              For a better reading
+            </h2>
+            <p className="mt-2 max-w-[60ch]">
+              Sit still, facing a window or a lamp that lights both sides of your face evenly. Keep hair and
+              hands off your {SKIN_LABEL[roiMode]}. Give it a few seconds to settle before you go by the
+              number.
+            </p>
+          </section>
+        </div>
 
-            {/* Quick Header DSP Settings Trigger */}
-            <button
-              onClick={() => setIsSettingsOpen(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#202229] hover:bg-[#282a33] text-[#f4f4f6] text-xs font-mono border border-[#2e323b] transition-all min-h-[38px] cursor-pointer"
-              title="Open DSP Algorithm and Filter Settings"
-            >
-              <Sliders className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-              <span className="hidden sm:inline">DSP Parameters</span>
+        <section aria-labelledby="numbers-title">
+          <h2 id="numbers-title" className="text-xl">
+            Between the beats
+          </h2>
+          <p className="mt-2 mb-5 max-w-[46ch] text-ink-soft">
+            The time from one beat to the next is never quite the same. These numbers say how much it varies, and how good
+            the reading is.
+          </p>
+          <Numbers
+            result={latestResult}
+            bufferFill={bufferFill}
+            bufferCapacity={bufferCapacity}
+            fps={fps}
+          />
+        </section>
+
+        <section
+          aria-labelledby="save-title"
+          className="flex flex-wrap items-end justify-between gap-x-14 gap-y-5 lg:col-span-2"
+        >
+          <div>
+            <h2 id="save-title" className="text-xl">
+              Keep this session
+            </h2>
+            <p className="mt-2 text-ink-soft">
+              {recordCount > 0
+                ? `${recordCount.toLocaleString('en-US')} samples recorded. They are gone when you close the page unless you save them.`
+                : 'Samples collect here once a reading starts.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <button type="button" className="btn btn-ink" onClick={handleExportCSV} disabled={recordCount === 0}>
+              Save as CSV
+            </button>
+            <button type="button" className="btn btn-quiet" onClick={handleExportJSON} disabled={recordCount === 0}>
+              Save as JSON
+            </button>
+            <button type="button" className="btn px-1 text-blood" onClick={() => setIsResetModalOpen(true)}>
+              Start over
             </button>
           </div>
-        </div>
-      </header>
+        </section>
+      </div>
 
-      {/* Main Content Dashboard */}
-      <main className="flex-1 max-w-7xl mx-auto w-full p-3 sm:p-4 lg:p-6 space-y-4">
-        {/* Compact Quick Action Toolbar */}
-        <Toolbar
-          algorithm={algorithm}
-          bufferCapacity={bufferCapacity}
-          onOpenSettings={() => setIsSettingsOpen(true)}
-          showROIs={showROIs}
-          onToggleROIs={() => setShowROIs(!showROIs)}
-          roiMode={roiMode}
-          onCycleROIMode={handleCycleROIMode}
-          isDemoMode={isDemoMode}
-          onToggleDemoMode={() => setIsDemoMode(!isDemoMode)}
-          onRequestReset={() => setIsResetModalOpen(true)}
-          onExportCSV={handleExportCSV}
-          onExportJSON={handleExportJSON}
-          recordCount={recordCount}
-        />
+      <footer className="mx-auto max-w-7xl px-5 pb-[max(2rem,env(safe-area-inset-bottom))] text-sm text-ink-soft lg:px-8">
+        <p className="border-t border-paper-line pt-5">
+          PulseSense v2.0 reads heart rate from video, a technique called remote photoplethysmography (rPPG). All of
+          the measuring happens in your browser. It is an experiment, not a medical device.
+        </p>
+      </footer>
 
-        {/* Responsive Grid: Left Column (Camera + Vitals), Right Column (Waveforms + Spectrum) */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          {/* Left Column (5 cols on desktop): Camera Viewport + Vital Metrics */}
-          <div className="lg:col-span-5 flex flex-col space-y-4">
-            {/* Camera Viewport (First item on mobile, no scrolling needed!) */}
-            <CameraFeed
-              onFrame={handleFrame}
-              showMesh={showMesh}
-              showROIs={showROIs}
-              roiMode={roiMode}
-              showHUD={showHUD}
-              evmEnabled={evmEnabled}
-              isDemoMode={isDemoMode}
-              onToggleDemoMode={() => setIsDemoMode(!isDemoMode)}
-              currentBpm={latestResult?.bpm || 70}
-              motionCompensated={latestResult?.motionCompensated}
-              lightCompensated={latestResult?.lightCompensated}
-            />
-
-            {/* Vital Metrics Summary Cards directly beneath Camera */}
-            <VitalCards
-              result={latestResult}
-              bufferFill={bufferFill}
-              bufferCapacity={bufferCapacity}
-              fps={fps}
-            />
-          </div>
-
-          {/* Right Column (7 cols on desktop): Biomedical Oscilloscope & Spectrum */}
-          <div className="lg:col-span-7 flex flex-col space-y-4">
-            <WaveformChart
-              filteredPulse={latestResult?.filteredPulse || []}
-              bpm={latestResult?.bpm || 0}
-            />
-            <SpectrumChart
-              frequencies={latestResult?.frequencies || []}
-              psd={latestResult?.psd || []}
-              peakBpm={latestResult?.bpm || 0}
-            />
-
-            {/* Measurement Guidance Card */}
-            <div className="bg-[#18191e] border border-[#262932] rounded-xl p-3.5 text-xs text-[#9ca3af] flex items-start gap-2.5">
-              <Info className="w-4 h-4 text-zinc-400 shrink-0 mt-0.5" />
-              <div className="space-y-1">
-                <span className="font-semibold text-white">Clinical Telemetry Guidance:</span>
-                <p className="text-[11px] text-[#9ca3af] leading-relaxed">
-                  Sit still under steady, diffuse illumination. Ensure cheekbones (and forehead if enabled) are inside the green ROI hulls. High SNR (&gt;6 dB) indicates robust hemodynamic signal lock.
-                </p>
-              </div>
-            </div>
-          </div>
-        </div>
-      </main>
-
-      {/* DSP Settings Slide-Over Drawer */}
-      <DspSettingsDrawer
+      <SettingsDialog
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
         algorithm={algorithm}
@@ -333,18 +381,12 @@ export const App: React.FC = () => {
         onToggleDemoMode={() => setIsDemoMode(!isDemoMode)}
       />
 
-      {/* Reset Confirmation Dialog Modal */}
-      <ResetConfirmModal
+      <ResetDialog
         isOpen={isResetModalOpen}
         onClose={() => setIsResetModalOpen(false)}
         onConfirm={handleReset}
         recordCount={recordCount}
       />
-
-      {/* Footer */}
-      <footer className="border-t border-[#262932] bg-[#111215] py-3 px-4 text-center text-xs text-zinc-500 font-mono">
-        rPPG WebApp v2.0 • WebAssembly &amp; Web Workers • 100% On-Device Telemetry
-      </footer>
     </div>
   );
 };

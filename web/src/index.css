@@ -1,83 +1,362 @@
 @import "tailwindcss";
 
+/* Self-hosted so the page makes no font request to a third party. Licence: public/fonts/familjen-grotesk-OFL.txt */
+@font-face {
+  font-family: "Familjen Grotesk";
+  src: url("/fonts/familjen-grotesk.woff2") format("woff2");
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+/*
+ * Two materials from the clinic: surgical drape green, which is green because it is the
+ * opposite of blood, and the pink graph paper that heart traces are printed on.
+ * Every grey is tinted toward one of the two.
+ */
+@theme static {
+  --color-*: initial;
+  --color-drape: oklch(0.35 0.062 172);
+  --color-drape-deep: oklch(0.275 0.052 172);
+  --color-drape-line: oklch(0.52 0.06 172);
+  --color-linen: oklch(0.972 0.008 165);
+  --color-linen-soft: oklch(0.84 0.035 170);
+  --color-paper: oklch(0.963 0.017 25);
+  --color-paper-line: oklch(0.86 0.045 24);
+  --color-grid-fine: oklch(0.925 0.032 24);
+  --color-grid: oklch(0.885 0.052 23);
+  --color-grid-second: oklch(0.79 0.085 22);
+  --color-ink: oklch(0.27 0.045 172);
+  --color-ink-soft: oklch(0.45 0.035 172);
+  --color-blood: oklch(0.53 0.205 26);
+  --color-blush: oklch(0.81 0.105 26);
+
+  --font-sans: "Familjen Grotesk", "Helvetica Neue", Arial, sans-serif;
+
+  /* One scale, x1.25 from 16 */
+  --text-*: initial;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.45;
+  --text-base: 1rem;
+  --text-base--line-height: 1.55;
+  --text-lg: 1.25rem;
+  --text-lg--line-height: 1.35;
+  --text-xl: 1.5625rem;
+  --text-xl--line-height: 1.2;
+  --text-2xl: clamp(1.9375rem, 1.4rem + 2.2vw, 2.4375rem);
+  --text-2xl--line-height: 1.08;
+
+  --radius-*: initial;
+  --radius-control: 8px;
+  --radius-frame: 10px;
+
+  --ease-settle: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
 @layer base {
   :root {
-    /* Nordic Clinical / Braun Precision Palette */
-    --color-surface-base: #111215;      /* Deep warm basalt canvas */
-    --color-surface-card: #18191e;      /* Elevated instrument panel */
-    --color-surface-nested: #202229;    /* Sub-panels, canvas containers */
-    --color-border-subtle: #262932;     /* Technical hairline divider */
-    --color-border-strong: #383c48;     /* Active boundary */
+    color-scheme: light;
+    --control: 40px;
+    /* One heartbeat. App sets it from the measured rate. */
+    --beat: 1s;
+  }
 
-    --color-text-primary: #f4f4f6;      /* Pure Chalk White */
-    --color-text-secondary: #9ca3af;    /* Titanium Slate (>= 5:1 contrast) */
-    --color-text-muted: #6b7280;        /* Subtle technical label */
+  @media (pointer: coarse) {
+    :root {
+      --control: 48px;
+    }
+  }
 
-    /* Authentic Cardiovascular Telemetry */
-    --color-arterial: #e11d48;          /* Arterial Crimson */
-    --color-arterial-core: #fb7185;     /* Waveform core highlight */
-    --color-telemetry-mint: #10b981;    /* Clinical Mint (Telemetry Locked) */
-    --color-telemetry-amber: #f59e0b;   /* Warm Amber (Motion artifact / Buffering) */
-    --color-telemetry-azure: #38bdf8;   /* Steel Azure (FFT Frequency Spectrum) */
+  html {
+    background: var(--color-drape);
+    -webkit-text-size-adjust: 100%;
   }
 
   body {
-    background-color: #111215;
-    color: #f4f4f6;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-    overflow-x: hidden;
-    font-feature-settings: "cv02", "cv03", "cv04", "cv11", "tnum";
+    background: var(--color-paper);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: 1rem;
+    line-height: 1.55;
+    font-variant-numeric: tabular-nums;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
 
+  h1,
+  h2,
+  h3 {
+    font-weight: 600;
+    text-wrap: balance;
+  }
+
+  p {
+    text-wrap: pretty;
+  }
+
+  :focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 2px;
+  }
+
   ::selection {
-    background-color: rgba(225, 29, 72, 0.3);
-    color: #ffffff;
-  }
-
-  /* Custom Nordic clinical telemetry scrollbar */
-  ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
-  }
-  ::-webkit-scrollbar-track {
-    background: #111215;
-  }
-  ::-webkit-scrollbar-thumb {
-    background: #262932;
-    border-radius: 3px;
-  }
-  ::-webkit-scrollbar-thumb:hover {
-    background: #383c48;
+    background: var(--color-blush);
+    color: var(--color-ink);
   }
 }
 
-/* Picture-in-Picture (PiP) smooth corner docking animation */
-@keyframes pip-dock {
-  0% {
-    opacity: 0.7;
-    transform: scale(0.92) translateY(8px);
+@layer components {
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: var(--control);
+    padding: 0 18px;
+    border-radius: var(--radius-control);
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      transform 120ms var(--ease-settle),
+      background-color 120ms linear;
   }
+
+  .btn:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+
+  .btn:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+
+  .btn-main {
+    background: var(--color-blush);
+    color: var(--color-ink);
+  }
+
+  /* Quiet button. Takes its colour from the surface it sits on. */
+  .btn-quiet {
+    box-shadow: inset 0 0 0 1px color-mix(in oklab, currentColor 55%, transparent);
+  }
+
+  .btn-ink {
+    background: var(--color-ink);
+    color: var(--color-linen);
+  }
+
+  .btn-danger {
+    background: var(--color-blood);
+    color: var(--color-linen);
+  }
+
+  .link {
+    /* Text button: the padding grows the tap area without moving the words */
+    padding-block: 11px;
+    margin-block: -11px;
+    cursor: pointer;
+    font-weight: 600;
+    text-align: left;
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 4px;
+  }
+
+  @media (hover: hover) {
+    .btn-main:hover:not(:disabled) {
+      background: color-mix(in oklab, var(--color-blush) 86%, white);
+    }
+    .btn-quiet:hover:not(:disabled) {
+      background: color-mix(in oklab, currentColor 10%, transparent);
+    }
+    .btn-ink:hover:not(:disabled) {
+      background: color-mix(in oklab, var(--color-ink) 88%, white);
+    }
+    .btn-danger:hover:not(:disabled) {
+      background: color-mix(in oklab, var(--color-blood) 88%, black);
+    }
+    .link:hover {
+      text-decoration-thickness: 2px;
+    }
+  }
+
+  .icon-btn {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: var(--radius-control);
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  /* The page's one flourish: cheeks that colour up once per measured beat */
+  .cheek {
+    fill: var(--color-blush);
+    animation: blush var(--beat) ease-in-out infinite;
+  }
+}
+
+@keyframes blush {
+  0%,
   100% {
+    opacity: 0.5;
+  }
+  22% {
     opacity: 1;
-    transform: scale(1) translateY(0);
   }
 }
 
-.pip-dock-enter {
-  animation: pip-dock 240ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+/* The reading is sized to its column: it must hold "188.8" without wrapping */
+.reading {
+  font-size: clamp(6.5rem, 34vw, 9.5rem);
+  line-height: 0.82;
+  letter-spacing: -0.055em;
 }
 
-@keyframes ghost-fade {
-  0% {
+@media (min-width: 64rem) {
+  .reading {
+    font-size: clamp(9rem, 15vw, 13rem);
+  }
+}
+
+/* Camera docked in the corner while reading further down the page */
+.docked {
+  animation: dock 220ms var(--ease-settle);
+}
+
+@keyframes dock {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.96);
+  }
+}
+
+/* Dialogs */
+dialog {
+  color: var(--color-ink);
+  background: var(--color-paper);
+  overscroll-behavior: contain;
+  transition:
+    transform 180ms var(--ease-settle),
+    opacity 180ms linear,
+    overlay 180ms allow-discrete,
+    display 180ms allow-discrete;
+}
+
+dialog::backdrop {
+  background: color-mix(in oklab, var(--color-drape-deep) 72%, transparent);
+  opacity: 0;
+  transition:
+    opacity 180ms linear,
+    overlay 180ms allow-discrete,
+    display 180ms allow-discrete;
+}
+
+dialog[open],
+dialog[open]::backdrop {
+  opacity: 1;
+  transform: none;
+  transition-duration: 220ms;
+}
+
+.sheet {
+  opacity: 1;
+  transform: translateX(100%);
+}
+
+.prompt {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+@starting-style {
+  dialog[open]::backdrop {
     opacity: 0;
   }
-  100% {
-    opacity: 1;
+  .sheet[open] {
+    transform: translateX(100%);
+  }
+  .prompt[open] {
+    opacity: 0;
+    transform: translateY(8px);
   }
 }
 
-.ghost-placeholder-enter {
-  animation: ghost-fade 200ms ease-out forwards;
+/* Settings controls keep the native input, so keyboard and screen reader support come for free */
+.pick,
+.switch {
+  appearance: none;
+  flex: none;
+  cursor: pointer;
+}
+
+.pick {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--color-ink-soft);
+}
+
+.pick:checked {
+  box-shadow: inset 0 0 0 6px var(--color-drape);
+}
+
+.switch {
+  width: 44px;
+  height: 26px;
+  border-radius: 13px;
+  background: var(--color-ink-soft);
+  transition: background-color 120ms linear;
+}
+
+.switch::before {
+  content: "";
+  display: block;
+  width: 20px;
+  height: 20px;
+  margin: 3px;
+  border-radius: 50%;
+  background: var(--color-paper);
+  transition: transform 160ms var(--ease-settle);
+}
+
+.switch:checked {
+  background: var(--color-drape);
+}
+
+.switch:checked::before {
+  transform: translateX(18px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after,
+  ::backdrop {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .cheek {
+    animation: none;
+    opacity: 0.85;
+  }
+}
+
+/* Windows high contrast drops box-shadow, so give these a real edge */
+@media (forced-colors: active) {
+  .btn,
+  .pick,
+  .switch {
+    border: 1px solid;
+  }
+  .pick:checked,
+  .switch:checked {
+    background: Highlight;
+  }
 }

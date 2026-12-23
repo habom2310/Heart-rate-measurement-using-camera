@@ -1,30 +1,43 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  Camera,
-  CameraOff,
-  ExternalLink,
-  Flame,
-  Maximize2,
-  RefreshCw,
-  ShieldAlert,
-  ShieldCheck,
-  Sparkles,
-  SwitchCamera,
-  UserCheck,
-  X,
-} from 'lucide-react';
+import React, { useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { Maximize2, X } from 'lucide-react';
 import { FaceLandmarker, FilesetResolver } from '@mediapipe/tasks-vision';
 import type { RGBFrame, ROIMode } from '../types/rppg';
+import { FACE } from '../utils/face';
+import { themeColor } from '../utils/theme';
+import { FaceFigure } from './FaceFigure';
+
+export interface CameraProblem {
+  kind: 'insecure' | 'denied' | 'failed';
+  detail?: string;
+}
+
+/** What the rest of the page needs to know to say, in words, what is going on. */
+export interface CameraStatus {
+  live: boolean;
+  connecting: boolean;
+  faceSeen: boolean;
+  tracker: 'loading' | 'ready' | 'failed';
+  facing: 'user' | 'environment';
+  problem: CameraProblem | null;
+}
+
+export interface CameraHandle {
+  start: () => void;
+  stop: () => void;
+  flip: () => void;
+  scrollIntoView: () => void;
+}
 
 interface CameraFeedProps {
+  ref?: React.Ref<CameraHandle>;
   onFrame: (frame: RGBFrame) => void;
+  onStatus: (status: CameraStatus) => void;
   showMesh: boolean;
   showROIs: boolean;
   roiMode?: ROIMode;
   showHUD: boolean;
   evmEnabled: boolean;
   isDemoMode: boolean;
-  onToggleDemoMode?: () => void;
   currentBpm: number;
   motionCompensated?: boolean;
   lightCompensated?: boolean;
@@ -71,101 +84,61 @@ function getConvexHull(points: { x: number; y: number }[]): { x: number; y: numb
   return lower.concat(upper);
 }
 
-function drawHUDOverlay(
-  ctx: CanvasRenderingContext2D,
-  width: number,
-  height: number,
-  r: number,
-  g: number,
-  b: number,
-  hasOverlayBadges: boolean = false,
-  motionCompensated: boolean = false,
-  lightCompensated: boolean = false
-) {
+type Point = { x: number; y: number };
+
+/** Pale line over a dark one, so it reads on any skin and any background. */
+function strokeOutline(ctx: CanvasRenderingContext2D, shape: Path2D, scale: number, dash: number[] = []) {
   ctx.save();
-
-  const bracketSize = 20;
-  const pad = 16;
-  ctx.strokeStyle = 'rgba(156, 163, 175, 0.4)'; // Hairline technical slate
-  ctx.lineWidth = 1.5;
-
-  // Draw top corner brackets only if no HTML overlay badges are sitting there
-  if (!hasOverlayBadges) {
-    // Top-Left
-    ctx.beginPath();
-    ctx.moveTo(pad, pad + bracketSize);
-    ctx.lineTo(pad, pad);
-    ctx.lineTo(pad + bracketSize, pad);
-    ctx.stroke();
-
-    // Top-Right
-    ctx.beginPath();
-    ctx.moveTo(width - pad - bracketSize, pad);
-    ctx.lineTo(width - pad, pad);
-    ctx.lineTo(width - pad, pad + bracketSize);
-    ctx.stroke();
-  }
-
-  // Bottom-Left
-  ctx.beginPath();
-  ctx.moveTo(pad, height - pad - bracketSize);
-  ctx.lineTo(pad, height - pad);
-  ctx.lineTo(pad + bracketSize, height - pad);
-  ctx.stroke();
-
-  // Bottom-Right
-  ctx.beginPath();
-  ctx.moveTo(width - pad - bracketSize, height - pad);
-  ctx.lineTo(width - pad, height - pad);
-  ctx.lineTo(width - pad, height - pad - bracketSize);
-  ctx.stroke();
-
-  // Live RGB Extraction Telemetry Tag (Bottom Left - inside brackets)
-  ctx.fillStyle = 'rgba(24, 25, 30, 0.9)';
-  ctx.strokeStyle = '#262932';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.roundRect(pad + 4, height - pad - 26, 176, 22, 6);
-  ctx.fill();
-  ctx.stroke();
-
-  ctx.font = '500 10px monospace';
-  ctx.fillStyle = '#fb7185'; // Arterial Crimson / Coral
-  ctx.fillText(`R:${Math.round(r)}`, pad + 14, height - pad - 12);
-  ctx.fillStyle = '#34d399'; // Clinical Mint
-  ctx.fillText(`G:${Math.round(g)}`, pad + 70, height - pad - 12);
-  ctx.fillStyle = '#38bdf8'; // Steel Azure
-  ctx.fillText(`B:${Math.round(b)}`, pad + 126, height - pad - 12);
-
-  // Motion / Lighting compensation badge (Bottom Right - inside brackets)
-  if (motionCompensated || lightCompensated) {
-    const statusText = motionCompensated ? 'STABILIZED' : 'LIGHT NORM';
-    ctx.font = '500 9px monospace';
-    const textW = ctx.measureText(statusText).width;
-    ctx.fillStyle = 'rgba(24, 25, 30, 0.9)';
-    ctx.strokeStyle = motionCompensated ? '#d97706' : '#0284c7';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.roundRect(width - pad - textW - 20, height - pad - 26, textW + 16, 22, 6);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = motionCompensated ? '#fbbf24' : '#38bdf8';
-    ctx.fillText(statusText, width - pad - textW - 12, height - pad - 12);
-  }
-
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.setLineDash(dash.map((d) => d * scale));
+  ctx.strokeStyle = 'rgba(3, 32, 25, 0.6)';
+  ctx.lineWidth = 5 * scale;
+  ctx.stroke(shape);
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 2 * scale;
+  ctx.stroke(shape);
   ctx.restore();
 }
 
+function polygon(points: readonly Point[]): Path2D {
+  const path = new Path2D();
+  points.forEach((pt, i) => (i === 0 ? path.moveTo(pt.x, pt.y) : path.lineTo(pt.x, pt.y)));
+  path.closePath();
+  return path;
+}
+
+/** The page's own face again, with its skin filled in the color being measured. */
+function drawDemoFace(ctx: CanvasRenderingContext2D, width: number, height: number, skin: string) {
+  ctx.fillStyle = themeColor('drape-deep');
+  ctx.fillRect(0, 0, width, height);
+  ctx.fillStyle = themeColor('drape');
+  ctx.fill(new Path2D(FACE.shoulders));
+  ctx.fill(new Path2D(FACE.hairBack));
+  ctx.fillStyle = skin;
+  ctx.fill(new Path2D(FACE.ears));
+  ctx.fill(new Path2D(FACE.head));
+  ctx.fillStyle = themeColor('drape');
+  ctx.fill(new Path2D(FACE.hair));
+  ctx.strokeStyle = themeColor('drape-deep');
+  ctx.lineWidth = 4;
+  ctx.lineCap = 'round';
+  FACE.features.forEach((d) => ctx.stroke(new Path2D(d)));
+}
+
+/** How long a face stays "seen" after the last frame it was found in. */
+const FACE_HOLD_MS = 500;
+
 export const CameraFeed: React.FC<CameraFeedProps> = ({
+  ref,
   onFrame,
+  onStatus,
   showMesh,
   showROIs,
   roiMode = 'cheeks',
   showHUD,
   evmEnabled,
   isDemoMode,
-  onToggleDemoMode,
   currentBpm,
   motionCompensated = false,
   lightCompensated = false,
@@ -190,10 +163,11 @@ export const CameraFeed: React.FC<CameraFeedProps> = ({
   const [isConnecting, setIsConnecting] = useState<boolean>(false);
   const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('user');
   const [videoAspect, setVideoAspect] = useState<number>(4 / 3);
-  const [cameraError, setCameraError] = useState<string | null>(null);
-  const [modelLoading, setModelLoading] = useState<boolean>(true);
+  const [cameraError, setCameraError] = useState<CameraProblem | null>(null);
+  const [tracker, setTracker] = useState<CameraStatus['tracker']>('loading');
   const [faceDetected, setFaceDetected] = useState<boolean>(false);
   const faceDetectedRef = useRef<boolean>(false);
+  const lastFaceAtRef = useRef<number>(-Infinity);
   const currentMeanRGBRef = useRef<{ r: number; g: number; b: number }>({
     r: 0,
     g: 0,
@@ -255,7 +229,7 @@ export const CameraFeed: React.FC<CameraFeedProps> = ({
     let isMounted = true;
     async function initFaceLandmarker() {
       try {
-        setModelLoading(true);
+        setTracker('loading');
         const filesetResolver = await FilesetResolver.forVisionTasks(
           'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm'
         );
@@ -289,12 +263,12 @@ export const CameraFeed: React.FC<CameraFeedProps> = ({
 
         if (isMounted) {
           landmarkerRef.current = landmarker;
-          setModelLoading(false);
+          setTracker('ready');
         }
       } catch (err) {
         console.warn('MediaPipe FaceLandmarker failed to load from remote CDN, using fallback tracking:', err);
         if (isMounted) {
-          setModelLoading(false);
+          setTracker('failed');
         }
       }
     }
@@ -325,14 +299,8 @@ export const CameraFeed: React.FC<CameraFeedProps> = ({
 
   // Start Camera with explicit user action
   const startCamera = useCallback(async (facing: 'user' | 'environment' = cameraFacing) => {
-    const secureUrl = typeof window !== 'undefined'
-      ? (window.location.protocol === 'https:' ? window.location.href : `https://${window.location.host}${window.location.pathname}`)
-      : 'https://localhost:5173/';
-
     if (!hasMediaDevices || !isSecureContext) {
-      setCameraError(
-        `Camera access requires a Secure Context (HTTPS) on mobile browsers. Please connect using: ${secureUrl}`
-      );
+      setCameraError({ kind: 'insecure' });
       return;
     }
 
@@ -387,8 +355,8 @@ export const CameraFeed: React.FC<CameraFeedProps> = ({
       const message = err instanceof Error ? err.message : 'Unable to access camera';
       setCameraError(
         message.includes('Permission') || message.includes('denied')
-          ? 'Camera permission was denied. Please allow camera access in your browser address bar settings, or use Synthetic Demo Mode below.'
-          : `Unable to connect to camera (${message}). Switch to Synthetic Demo Mode to test the full DSP pipeline.`
+          ? { kind: 'denied' }
+          : { kind: 'failed', detail: message }
       );
     }
   }, [cameraFacing, hasMediaDevices, isSecureContext]);
@@ -419,6 +387,39 @@ export const CameraFeed: React.FC<CameraFeedProps> = ({
     };
   }, []);
 
+  useImperativeHandle(
+    ref,
+    () => ({
+      start: () => void startCamera(),
+      stop: stopCamera,
+      flip: toggleFacingMode,
+      scrollIntoView: handleScrollToCamera,
+    }),
+    [startCamera, stopCamera, toggleFacingMode, handleScrollToCamera]
+  );
+
+  // Tell the page what the camera is doing
+  useEffect(() => {
+    onStatus({
+      live: streamActive,
+      connecting: isConnecting,
+      faceSeen: faceDetected,
+      tracker,
+      facing: cameraFacing,
+      problem: !hasMediaDevices || !isSecureContext ? { kind: 'insecure' } : cameraError,
+    });
+  }, [
+    onStatus,
+    streamActive,
+    isConnecting,
+    faceDetected,
+    tracker,
+    cameraFacing,
+    cameraError,
+    hasMediaDevices,
+    isSecureContext,
+  ]);
+
   // Main Render and RGB Extraction Loop
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -433,8 +434,6 @@ export const CameraFeed: React.FC<CameraFeedProps> = ({
     }
     const offCanvas = offscreenCanvasRef.current;
     const offCtx = offCanvas.getContext('2d', { willReadFrequently: true });
-
-    let syntheticAngle = 0;
 
     const processFrame = () => {
       const now = performance.now();
@@ -459,7 +458,6 @@ export const CameraFeed: React.FC<CameraFeedProps> = ({
           faceDetectedRef.current = true;
           setFaceDetected(true);
         }
-        syntheticAngle += 0.05;
         // Simulated heart rate at ~72 BPM (1.2 Hz) + subtle 0.25 Hz respiration modulation
         const heartFreq = 1.2;
         const heartPhase = (now / 1000.0) * heartFreq * 2.0 * Math.PI;
@@ -483,100 +481,26 @@ export const CameraFeed: React.FC<CameraFeedProps> = ({
           timestamp: now,
         });
 
-        // Draw Synthetic Avatar on canvas
-        ctx.fillStyle = '#0f172a';
-        ctx.fillRect(0, 0, width, height);
-
-        // Grid background
-        ctx.strokeStyle = 'rgba(30, 41, 59, 0.4)';
-        ctx.lineWidth = 1;
-        for (let x = 0; x < width; x += 40) {
-          ctx.beginPath();
-          ctx.moveTo(x, 0);
-          ctx.lineTo(x, height);
-          ctx.stroke();
-        }
-        for (let y = 0; y < height; y += 40) {
-          ctx.beginPath();
-          ctx.moveTo(0, y);
-          ctx.lineTo(width, y);
-          ctx.stroke();
-        }
-
-        // Draw Face Oval with dynamic capillary pulse flush if EVM is enabled
-        const faceCx = width / 2;
-        const faceCy = height / 2 + 10;
-        const faceRx = 105;
-        const faceRy = 145;
-
-        // Eulerian magnification color flash
+        // Draw the demo face, flushing harder if the exaggerated blush is on
         const ampFactor = evmEnabled ? 8.0 : 1.0;
         const evmR = Math.min(255, Math.max(0, baseR + (evmEnabled ? pulseMod * ampFactor : 0)));
         const evmG = Math.min(255, Math.max(0, baseG - (evmEnabled ? pulseMod * ampFactor * 0.5 : 0)));
         const evmB = Math.min(255, Math.max(0, baseB - (evmEnabled ? pulseMod * ampFactor * 0.5 : 0)));
 
-        ctx.save();
-        ctx.beginPath();
-        ctx.ellipse(faceCx, faceCy, faceRx, faceRy, 0, 0, Math.PI * 2);
-        ctx.fillStyle = `rgb(${Math.round(evmR)}, ${Math.round(evmG)}, ${Math.round(evmB)})`;
-        ctx.shadowColor = evmEnabled ? 'rgba(244, 63, 94, 0.4)' : 'rgba(56, 189, 248, 0.2)';
-        ctx.shadowBlur = 20;
-        ctx.fill();
-        ctx.restore();
+        drawDemoFace(
+          ctx,
+          width,
+          height,
+          `rgb(${Math.round(evmR)}, ${Math.round(evmG)}, ${Math.round(evmB)})`
+        );
 
-        // Synthetic ROIs
-        const forehead = [
-          { x: faceCx - 45, y: faceCy - 75 },
-          { x: faceCx + 45, y: faceCy - 75 },
-          { x: faceCx + 40, y: faceCy - 40 },
-          { x: faceCx - 40, y: faceCy - 40 },
-        ];
-        const leftCheek = [
-          { x: faceCx - 70, y: faceCy - 5 },
-          { x: faceCx - 25, y: faceCy - 5 },
-          { x: faceCx - 30, y: faceCy + 35 },
-          { x: faceCx - 65, y: faceCy + 35 },
-        ];
-        const rightCheek = [
-          { x: faceCx + 25, y: faceCy - 5 },
-          { x: faceCx + 70, y: faceCy - 5 },
-          { x: faceCx + 65, y: faceCy + 35 },
-          { x: faceCx + 30, y: faceCy + 35 },
-        ];
-
-        const demoROIs =
-          roiMode === 'forehead'
-            ? [forehead]
-            : roiMode === 'all'
-            ? [forehead, leftCheek, rightCheek]
-            : [leftCheek, rightCheek];
-
+        if (showMesh) strokeOutline(ctx, new Path2D(FACE.head), 1, [2, 9]);
         if (showROIs) {
-          demoROIs.forEach((poly) => {
-            ctx.save();
-            ctx.beginPath();
-            ctx.moveTo(poly[0].x, poly[0].y);
-            for (let i = 1; i < poly.length; i++) ctx.lineTo(poly[i].x, poly[i].y);
-            ctx.closePath();
-            ctx.fillStyle = 'rgba(16, 185, 129, 0.25)';
-            ctx.fill();
-            ctx.strokeStyle = '#34d399';
-            ctx.lineWidth = 1.5;
-            ctx.stroke();
-            ctx.restore();
-          });
-        }
-
-        if (showMesh) {
-          ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          ctx.ellipse(faceCx, faceCy, faceRx * 0.9, faceRy * 0.9, 0, 0, Math.PI * 2);
-          ctx.stroke();
-        }
-
-        if (showHUD) {
-          drawHUDOverlay(ctx, width, height, baseR, baseG, baseB, true);
+          const patches = [
+            ...(roiMode === 'cheeks' ? [] : [FACE.forehead]),
+            ...(roiMode === 'forehead' ? [] : FACE.cheeks),
+          ];
+          patches.forEach((d) => strokeOutline(ctx, new Path2D(d), 1));
         }
 
         animationFrameId.current = requestAnimationFrame(processFrame);
@@ -685,9 +609,13 @@ export const CameraFeed: React.FC<CameraFeedProps> = ({
         }
       }
 
-      if (faceDetectedRef.current !== detected) {
-        faceDetectedRef.current = detected;
-        setFaceDetected(detected);
+      // The tracker only runs on new video frames, so hold the last face for a moment
+      // rather than letting the outline and the wording flicker in between
+      if (detected) lastFaceAtRef.current = now;
+      const faceHeld = now - lastFaceAtRef.current < FACE_HOLD_MS;
+      if (faceDetectedRef.current !== faceHeld) {
+        faceDetectedRef.current = faceHeld;
+        setFaceDetected(faceHeld);
       }
 
       // Extract ROIs
@@ -823,7 +751,7 @@ export const CameraFeed: React.FC<CameraFeedProps> = ({
             evmPhaseRef.current += (currentBpm > 40 ? currentBpm : 70) * 0.003;
             const evmPulse = Math.sin(evmPhaseRef.current);
             ctx.save();
-            ctx.fillStyle = `rgba(244, 63, 94, ${Math.max(0, evmPulse * 0.35).toFixed(2)})`;
+            ctx.fillStyle = `rgba(214, 44, 44, ${Math.max(0, evmPulse * 0.35).toFixed(2)})`;
             activeROIs.forEach((poly) => {
               if (poly.length >= 3) {
                 ctx.beginPath();
@@ -838,78 +766,38 @@ export const CameraFeed: React.FC<CameraFeedProps> = ({
         }
       }
 
-      // Draw ROI Highlights
+      // Everything below is drawn over the picture after it has been sampled
+      const scale = Math.max(1, width / 640);
+      const seen = landmarks ?? (faceHeld ? smoothedLandmarksRef.current : null);
+
       if (showROIs) {
-        activeROIs.forEach((poly) => {
-          if (poly.length >= 3) {
-            ctx.save();
-            ctx.beginPath();
-            ctx.moveTo(poly[0].x, poly[0].y);
-            for (let i = 1; i < poly.length; i++) ctx.lineTo(poly[i].x, poly[i].y);
-            ctx.closePath();
-            ctx.fillStyle = 'rgba(16, 185, 129, 0.14)';
-            ctx.fill();
-            ctx.strokeStyle = '#10b981';
-            ctx.lineWidth = 1.5;
-            ctx.stroke();
-            ctx.restore();
-          }
-        });
+        const drawnROIs =
+          seen && seen.length > 400
+            ? [
+                ...(roiMode === 'cheeks' ? [] : [FOREHEAD_INDICES]),
+                ...(roiMode === 'forehead' ? [] : [LEFT_CHEEK_INDICES, RIGHT_CHEEK_INDICES]),
+              ].map((indices) => getConvexHull(indices.map((idx) => seen[idx])))
+            : activeROIs;
+        drawnROIs.forEach((poly) => strokeOutline(ctx, polygon(poly), scale));
       }
 
-      // Draw Facial Mesh Contours
-      if (showMesh && landmarks && landmarks.length > 400) {
-        ctx.save();
-        ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)'; // Hairline technical slate
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        for (let i = 0; i < JAWLINE_INDICES.length; i++) {
-          const pt = landmarks[JAWLINE_INDICES[i]];
-          if (pt) {
-            if (i === 0) ctx.moveTo(pt.x, pt.y);
-            else ctx.lineTo(pt.x, pt.y);
-          }
-        }
-        ctx.closePath();
-        ctx.stroke();
-        ctx.restore();
+      if (showMesh && seen && seen.length > 400) {
+        strokeOutline(ctx, polygon(JAWLINE_INDICES.map((idx) => seen[idx])), scale, [2, 9]);
       }
 
-      // Draw Medical HUD Reticles
-      if (showHUD) {
-        drawHUDOverlay(
-          ctx,
-          width,
-          height,
-          currentMeanRGBRef.current.r,
-          currentMeanRGBRef.current.g,
-          currentMeanRGBRef.current.b,
-          streamActive,
-          motionCompensated,
-          lightCompensated
+      // Oval to line up with while no face has been found
+      if (!faceHeld && streamActive) {
+        const oval = new Path2D();
+        oval.ellipse(
+          width / 2,
+          height / 2 - 10,
+          Math.min(width, height) * 0.28,
+          Math.min(width, height) * 0.38,
+          0,
+          0,
+          Math.PI * 2
         );
-      }
-
-      // Draw Center-Face Framing Reticle Guide when searching for subject
-      if (!detected && streamActive && !isDemoMode) {
-        ctx.save();
-        ctx.strokeStyle = 'rgba(225, 29, 72, 0.45)'; // Arterial crimson guidance ring
-        ctx.lineWidth = 1.5;
-        ctx.setLineDash([8, 6]);
-        const cx = width / 2;
-        const cy = height / 2 - 10;
-        const rx = Math.min(width, height) * 0.28;
-        const ry = Math.min(width, height) * 0.38;
-        ctx.beginPath();
-        ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        ctx.fillStyle = '#f4f4f6';
-        ctx.font = 'bold 11px monospace';
-        ctx.textAlign = 'center';
-        ctx.fillText('ALIGN FACE IN RETICLE', cx, Math.min(height - 20, cy + ry + 24));
-        ctx.restore();
+        strokeOutline(ctx, oval, scale, [10, 10]);
       }
 
       animationFrameId.current = requestAnimationFrame(processFrame);
@@ -932,49 +820,33 @@ export const CameraFeed: React.FC<CameraFeedProps> = ({
     evmEnabled,
     currentBpm,
     cameraFacing,
-    motionCompensated,
-    lightCompensated,
+    streamActive,
   ]);
+
+  const running = streamActive || isDemoMode;
+  const portrait = videoAspect < 1;
 
   return (
     <div
       ref={anchorRef}
-      className="relative w-full mx-auto"
-      style={{
-        aspectRatio: `${videoAspect}`,
-        maxHeight: '520px',
-        maxWidth: videoAspect < 1 ? '380px' : '100%',
-      }}
+      className={`relative mx-auto max-h-[52svh] w-full lg:max-h-[min(34rem,64svh)] ${portrait ? 'lg:max-w-[26rem]' : ''}`}
+      style={{ aspectRatio: videoAspect }}
     >
-      {/* Ghost placeholder when camera is docked in corner to prevent layout jumps */}
+      {/* Holds the camera's place while it is docked in the corner */}
       {shouldDock && (
-        <div
-          onClick={handleScrollToCamera}
-          className="w-full h-full rounded-xl border border-dashed border-[#262932] bg-[#141519]/70 flex flex-col items-center justify-center p-4 text-center cursor-pointer hover:border-rose-500/40 transition-colors group ghost-placeholder-enter"
-        >
-          <div className="flex items-center gap-2 text-xs font-mono text-zinc-300 group-hover:text-rose-300">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-            <span>Camera Active in Corner</span>
-            <Maximize2 className="w-3.5 h-3.5 ml-1 text-zinc-500 group-hover:text-rose-400 transition-colors" />
-          </div>
-          <p className="text-[11px] text-zinc-500 mt-1.5 font-mono">
-            Click to return to full camera view
-          </p>
+        <div className="grid h-full w-full place-items-center bg-drape-deep lg:rounded-frame">
+          <p className="text-linen-soft">The camera is in the corner while you read on.</p>
         </div>
       )}
 
-      {/* Main Viewport Container (Seamlessly docks to bottom-right PiP on scroll) */}
       <div
         onClick={shouldDock ? handleScrollToCamera : undefined}
         className={
           shouldDock
-            ? 'fixed bottom-4 right-4 z-50 w-40 sm:w-56 md:w-64 rounded-xl overflow-hidden border border-[#262932] shadow-2xl shadow-black/95 bg-[#18191e] transition-all duration-300 hover:border-rose-500/50 hover:shadow-rose-950/30 cursor-pointer group pip-dock-enter'
-            : 'relative w-full h-full bg-[#18191e] rounded-xl overflow-hidden border border-[#262932] shadow-sm flex items-center justify-center mx-auto transition-all duration-300'
+            ? 'docked fixed right-4 bottom-4 z-40 w-36 cursor-pointer overflow-hidden rounded-frame bg-drape-deep text-linen shadow-[0_8px_28px_rgb(6_40_32/0.35)] sm:w-56'
+            : 'relative h-full w-full overflow-hidden bg-drape-deep lg:rounded-frame'
         }
-        style={{
-          aspectRatio: `${videoAspect}`,
-          maxHeight: shouldDock ? '240px' : '520px',
-        }}
+        style={shouldDock ? { aspectRatio: videoAspect, maxHeight: '15rem' } : undefined}
       >
         {/* Offscreen HTML5 Video element (cannot be display:none for iOS Safari WebKit decoder) */}
         <video
@@ -994,228 +866,92 @@ export const CameraFeed: React.FC<CameraFeedProps> = ({
           }}
         />
 
-        {/* Main HTML5 Viewport Canvas */}
         <canvas
           ref={canvasRef}
-          width={videoAspect < 1 ? 480 : 640}
-          height={videoAspect < 1 ? 640 : 480}
-          className="w-full h-full object-contain block bg-[#0d0e11]"
+          width={portrait ? 480 : 640}
+          height={portrait ? 640 : 480}
+          role="img"
+          aria-label={isDemoMode ? 'Drawn demo face' : 'Your camera picture'}
+          className={`block h-full w-full object-cover ${running ? '' : 'invisible'}`}
         />
 
-        {/* Floating PiP Header & Controls when Docked */}
-        {shouldDock ? (
-          <div className="absolute inset-0 flex flex-col justify-between p-2 pointer-events-none z-30">
-            <div className="flex items-center justify-between pointer-events-auto">
-              <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[#18191e]/90 border border-[#262932] backdrop-blur text-[10px] font-mono text-[#f4f4f6]">
-                <span className={`w-1.5 h-1.5 rounded-full ${faceDetected ? 'bg-emerald-400 animate-pulse' : 'bg-rose-500'}`} />
-                <span className="hidden sm:inline">{faceDetected ? 'Tracking' : 'Searching'}</span>
-              </div>
-
-              <div className="flex items-center gap-1">
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleScrollToCamera();
-                  }}
-                  className="p-1 rounded-md bg-[#18191e]/90 hover:bg-[#202229] border border-[#262932] text-zinc-300 hover:text-white transition-all cursor-pointer"
-                  title="Expand to full camera view"
-                  aria-label="Expand camera view"
-                >
-                  <Maximize2 className="w-3 h-3" />
-                </button>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setPipDismissed(true);
-                  }}
-                  className="p-1 rounded-md bg-[#18191e]/90 hover:bg-[#202229] border border-[#262932] text-zinc-400 hover:text-rose-400 transition-all cursor-pointer"
-                  title="Dismiss corner camera"
-                  aria-label="Dismiss corner camera"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              </div>
-            </div>
-
-            <div className="self-center pointer-events-auto px-2 py-0.5 rounded-full bg-[#18191e]/85 border border-[#262932] text-[9px] font-mono text-zinc-400 group-hover:text-white group-hover:border-rose-500/40 transition-all">
-              Tap to expand
-            </div>
+        {!running && (
+          <div className="absolute inset-0">
+            <FaceFigure roiMode={roiMode} />
           </div>
-        ) : (
-          <>
-            {/* EVM Indicator Badge */}
-            {evmEnabled && streamActive && (
-              <div className="absolute top-4 right-4 bg-rose-950/80 border border-rose-500/60 text-rose-300 text-xs font-mono px-2.5 py-1 rounded-md shadow-sm flex items-center gap-1.5 animate-pulse z-10">
-                <Flame className="w-3.5 h-3.5 text-rose-400" />
-                <span>EVM ACTIVE (30x)</span>
-              </div>
-            )}
-
-            {/* Floating In-Stream Camera Controls */}
-            {streamActive && (
-              <div className="absolute top-4 right-4 flex items-center gap-2 z-10">
-                <button
-                  onClick={toggleFacingMode}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#202229]/90 hover:bg-[#282a33] text-[#f4f4f6] border border-[#2e323b] text-xs font-mono shadow-sm backdrop-blur transition-all min-h-[38px] cursor-pointer"
-                  title="Switch front/rear camera"
-                >
-                  <SwitchCamera className="w-3.5 h-3.5 text-sky-400" />
-                  <span className="hidden sm:inline">{cameraFacing === 'user' ? 'Front' : 'Rear'}</span>
-                </button>
-                <button
-                  onClick={stopCamera}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-950/90 hover:bg-rose-900 text-rose-200 border border-rose-800/80 text-xs font-mono shadow-sm backdrop-blur transition-all min-h-[38px] cursor-pointer"
-                  title="Disconnect camera"
-                >
-                  <CameraOff className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Stop</span>
-                </button>
-              </div>
-            )}
-
-            {/* Face Tracking Status Badge */}
-            {!modelLoading && (
-              <div className="absolute top-4 left-4 flex items-center gap-1.5 bg-[#202229]/90 border border-[#2e323b] text-xs font-mono px-2.5 py-1.5 rounded-lg backdrop-blur z-10">
-                <UserCheck className={`w-3.5 h-3.5 ${faceDetected ? 'text-emerald-400' : 'text-zinc-500'}`} />
-                <span className={faceDetected ? 'text-emerald-300' : 'text-zinc-400'}>
-                  {faceDetected ? (streamActive ? 'Mesh Locked' : 'Demo Target') : 'Searching Face'}
-                </span>
-              </div>
-            )}
-          </>
         )}
 
-      {/* Camera Connection / Insecure Context / Error Overlay */}
-      {!streamActive && !isDemoMode && (
-        <div className="absolute inset-0 bg-[#111215]/95 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center z-20">
-          {!hasMediaDevices || !isSecureContext ? (
-            // Insecure HTTP Context Alert on Mobile
-            <div className="flex flex-col items-center max-w-md">
-              <div className="w-14 h-14 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center mb-3.5">
-                <ShieldAlert className="w-7 h-7 text-amber-400" />
-              </div>
-              <h3 className="text-base sm:text-lg font-bold text-white mb-2 font-mono">
-                Camera Blocked on Plain HTTP
-              </h3>
-              <p className="text-xs text-[#9ca3af] mb-4 leading-relaxed">
-                Mobile browsers (iOS Safari &amp; Chrome) disable webcam access on unencrypted HTTP addresses. Please open this app over HTTPS:
-              </p>
-              <div className="w-full bg-[#18191e] border border-[#262932] rounded-lg p-2.5 mb-4 text-xs font-mono text-rose-300 select-all break-all text-center">
-                {typeof window !== 'undefined'
-                  ? (window.location.protocol === 'https:' ? window.location.href : `https://${window.location.host}${window.location.pathname}`)
-                  : 'https://localhost:5173/'}
-              </div>
-              <div className="flex flex-wrap gap-2 justify-center">
-                <a
-                  href={typeof window !== 'undefined' && window.location.protocol !== 'https:' ? `https://${window.location.host}${window.location.pathname}` : '#'}
-                  className="flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-mono font-bold text-xs tracking-wide shadow-md transition-all min-h-[44px]"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Reload via HTTPS</span>
-                </a>
-                {onToggleDemoMode && (
-                  <button
-                    onClick={onToggleDemoMode}
-                    className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#202229] hover:bg-[#282a33] text-amber-300 text-xs font-mono border border-[#2e323b] transition-all min-h-[44px]"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Run Demo Mode</span>
-                  </button>
-                )}
-              </div>
-            </div>
-          ) : cameraError ? (
-            // Camera Error / Permission Denied State
-            <div className="flex flex-col items-center max-w-md">
-              <div className="w-14 h-14 rounded-2xl bg-rose-500/10 border border-rose-500/30 flex items-center justify-center mb-3">
-                <CameraOff className="w-7 h-7 text-rose-400" />
-              </div>
-              <h3 className="text-base font-bold text-white mb-2 font-mono">Camera Unavailable</h3>
-              <p className="text-xs text-[#9ca3af] mb-4 leading-relaxed">
-                {cameraError}
-              </p>
-              <div className="flex flex-wrap gap-2 justify-center">
-                <button
-                  onClick={() => startCamera()}
-                  className="flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-mono font-bold shadow-md transition-all cursor-pointer min-h-[44px]"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Retry Camera</span>
-                </button>
-                <button
-                  onClick={toggleFacingMode}
-                  className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#202229] hover:bg-[#282a33] text-[#f4f4f6] text-xs font-mono border border-[#2e323b] transition-all cursor-pointer min-h-[44px]"
-                >
-                  <SwitchCamera className="w-3.5 h-3.5 text-sky-400" />
-                  <span>Flip: {cameraFacing === 'user' ? 'Front' : 'Rear'}</span>
-                </button>
-                {onToggleDemoMode && (
-                  <button
-                    onClick={onToggleDemoMode}
-                    className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#202229] hover:bg-[#282a33] text-amber-300 text-xs font-mono border border-[#2e323b] transition-all cursor-pointer min-h-[44px]"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Demo Mode</span>
-                  </button>
-                )}
-              </div>
-            </div>
-          ) : (
-            // Ready to Connect State (Default initial state)
-            <div className="flex flex-col items-center max-w-sm">
-              <div className="w-16 h-16 rounded-2xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-center mb-3.5">
-                <Camera className="w-8 h-8 text-rose-500" />
-              </div>
-              <h3 className="text-lg font-bold text-white mb-1.5 font-mono">
-                Connect Camera
-              </h3>
-              <p className="text-xs text-[#9ca3af] mb-4 leading-relaxed">
-                Click below to grant webcam access and start measuring your heart rate in real-time.
-              </p>
+        {shouldDock && (
+          <div className="absolute inset-x-0 top-0 flex justify-between">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleScrollToCamera();
+              }}
+              className="icon-btn"
+              aria-label="Go back to the camera"
+            >
+              <span className="grid size-7 place-items-center rounded-full bg-drape-deep/85">
+                <Maximize2 className="size-3.5" aria-hidden="true" />
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setPipDismissed(true);
+              }}
+              className="icon-btn"
+              aria-label="Hide the corner camera"
+            >
+              <span className="grid size-7 place-items-center rounded-full bg-drape-deep/85">
+                <X className="size-4" aria-hidden="true" />
+              </span>
+            </button>
+          </div>
+        )}
 
-              {/* Solid authentic clinical action button (NO gradient slop) */}
-              <button
-                onClick={() => startCamera()}
-                disabled={isConnecting}
-                className="flex items-center justify-center gap-2 w-full sm:w-auto px-7 py-3.5 rounded-xl bg-rose-600 hover:bg-rose-500 active:bg-rose-700 text-white font-bold font-mono text-xs uppercase tracking-wider shadow-lg shadow-rose-950/60 border border-rose-500/40 transition-all active:scale-95 disabled:opacity-50 cursor-pointer min-h-[48px] mb-3"
-              >
-                {isConnecting ? (
-                  <RefreshCw className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Camera className="w-4 h-4" />
-                )}
-                <span>{isConnecting ? 'Initializing...' : 'Start Telemetry'}</span>
-              </button>
-
-              <div className="flex items-center gap-2 mt-1">
-                <button
-                  onClick={toggleFacingMode}
-                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#202229] hover:bg-[#282a33] text-[#f4f4f6] text-xs font-mono border border-[#2e323b] transition-all cursor-pointer min-h-[40px]"
-                >
-                  <SwitchCamera className="w-3.5 h-3.5 text-sky-400" />
-                  <span>{cameraFacing === 'user' ? 'Front (Selfie)' : 'Rear (Back)'}</span>
-                </button>
-                {onToggleDemoMode && (
-                  <button
-                    onClick={onToggleDemoMode}
-                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#202229] hover:bg-[#282a33] text-amber-300 text-xs font-mono border border-[#2e323b] transition-all cursor-pointer min-h-[40px]"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Demo Mode</span>
-                  </button>
-                )}
-              </div>
-
-              {/* Explicit Local Privacy Guarantee */}
-              <div className="flex items-center gap-1.5 mt-4 text-[11px] text-[#9ca3af] bg-[#18191e] px-3.5 py-2 rounded-lg border border-[#262932]">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                <span>100% On-Device: Frames computed locally in Web Worker</span>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
+        {showHUD && running && !shouldDock && (
+          <SkinReadout
+            colorRef={currentMeanRGBRef}
+            notes={[
+              evmEnabled && 'blush exaggerated',
+              motionCompensated && 'held steady',
+              lightCompensated && !motionCompensated && 'corrected for light',
+            ].filter((note): note is string => Boolean(note))}
+          />
+        )}
       </div>
+    </div>
+  );
+};
+
+/** The average skin color being read right now, as a swatch and as numbers. */
+const SkinReadout: React.FC<{
+  colorRef: React.RefObject<{ r: number; g: number; b: number }>;
+  notes: string[];
+}> = ({ colorRef, notes }) => {
+  const [color, setColor] = useState({ r: 0, g: 0, b: 0 });
+
+  // Five times a second is as fast as anyone can read it
+  useEffect(() => {
+    const id = window.setInterval(() => setColor(colorRef.current), 200);
+    return () => window.clearInterval(id);
+  }, [colorRef]);
+
+  return (
+    <div className="absolute bottom-3 left-3 flex max-w-[calc(100%-1.5rem)] items-center gap-2 rounded-control bg-drape-deep/88 p-1.5 pr-2.5 text-sm text-linen">
+      <span
+        className="size-5 shrink-0 rounded-[3px]"
+        style={{ background: `rgb(${color.r} ${color.g} ${color.b})` }}
+      />
+      <span>
+        <span className="whitespace-nowrap">
+          R {color.r} G {color.g} B {color.b}
+        </span>
+        {notes.length > 0 && <span className="text-linen-soft">, {notes.join(', ')}</span>}
+      </span>
     </div>
   );
 };

@@ -26,14 +26,22 @@ web/
 ├── src/
 │   ├── components/         # React UI components
 │   │   ├── CameraFeed.tsx  # Webcam capture, MediaPipe tracking & ROI overlay
+│   │   ├── Intro.tsx       # Start screen, and what to do when the camera is blocked
+│   │   ├── Reading.tsx     # Heart rate, status sentence & camera buttons
+│   │   ├── WaveformChart.tsx # Pulse trace on chart paper, drawn to a true time scale
 │   │   ├── SpectrumChart.tsx # Welch PSD frequency spectrum chart
-│   │   ├── Toolbar.tsx     # Algorithm selection, buffer size & display toggles
-│   │   ├── VitalCards.tsx  # Real-time metrics HUD (BPM, SNR, HRV)
-│   │   └── WaveformChart.tsx # Real-time BVP pulse waveform visualizer
+│   │   ├── Numbers.tsx     # SNR, HRV, buffer & frame rate
+│   │   ├── SettingsDialog.tsx # Skin area, window, algorithm & display toggles
+│   │   ├── ResetDialog.tsx # Asks before a session is cleared
+│   │   ├── Dialog.tsx      # Shared native dialog
+│   │   ├── FaceFigure.tsx  # Drawn face shown before the camera starts
+│   │   └── BrandLogo.tsx   # Logo
 │   ├── types/
 │   │   └── rppg.ts         # Shared TypeScript interfaces & message types
 │   ├── utils/
-│   │   └── export.ts       # CSV and JSON telemetry export utilities
+│   │   ├── export.ts       # CSV and JSON telemetry export utilities
+│   │   ├── face.ts         # Shapes of the drawn face
+│   │   └── labels.ts, theme.ts, useCanvasSize.ts, useSteady.ts # Small UI helpers
 │   ├── workers/
 │   │   ├── algorithms.ts   # POS, CHROM, and Green-mean rPPG algorithms
 │   │   ├── dsp.ts          # Bandpass filtering, detrending, Welch PSD, HRV
@@ -118,5 +126,5 @@ Dedicated Web Worker (rppgWorker.ts):
                                     postMessage({ type: 'result', bpm, snr, pulseWave, ... })
                                                 ▼
 Main UI Thread:
-[App.tsx] ──> Updates VitalCards, WaveformChart & SpectrumChart (60 FPS HUD)
+[App.tsx] ──> Updates Reading, WaveformChart & SpectrumChart (60 FPS HUD)
 ```
